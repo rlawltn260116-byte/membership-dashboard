@@ -20,6 +20,9 @@ KST = timezone(timedelta(hours=9))
 DEFAULT_FIREBASE_DB_URL = "https://membership-7aef2-default-rtdb.firebaseio.com"
 REMOTE_ERP_PATH = os.environ.get("AMARANS_REMOTE_ERP_PATH", "erp/latest").strip("/")
 WATCHDOG_PATH = os.environ.get("AMARANS_WATCHDOG_PATH", "erp/syncWatchdog").strip("/")
+# 수집 세션은 다음 세션을 미리 예약해 둔다(scripts/erp_sync_chain.py). 대기(pending) 중인
+# 다음 세션도 살아 있는 실행으로 본다. 새로 dispatch하면 대기 중인 실행(full 포함)을 대체한다.
+ACTIVE_RUN_STATUSES = ("queued", "in_progress", "waiting", "requested", "pending")
 
 EXPECTED_SCHEDULE_BLOCK = """  schedule:
     # Session starts. GitHub cron starts the runner; scripts/erp_sync_loop.py
@@ -174,6 +177,10 @@ def recent_sync_runs():
         return []
 
 
+def active_sync_runs(runs):
+    return [r for r in runs or [] if r.get("status") in ACTIVE_RUN_STATUSES]
+
+
 def write_watchdog_status(payload):
     try:
         http_json(firebase_url(WATCHDOG_PATH), method="PUT", data=payload, timeout=30)
@@ -252,10 +259,12 @@ def main():
         result["recentFailures"] = sum(1 for r in runs if r.get("conclusion") == "failure")
 
     latest_run = result.get("latestRun", {})
-    latest_status = latest_run.get("status")
     current_sha = os.environ.get("GITHUB_SHA", "")
     latest_run_is_current_sha = not current_sha or latest_run.get("headSha") == current_sha
-    active_run_is_current_sha = not current_sha or latest_run.get("headSha") == current_sha
+    # 최신 실행은 보통 대기 중인 다음 세션이다. 실행 중 세션까지 보려면 최근 실행 전체를 본다.
+    # cancel-in-progress=false라 dispatch로 돌던 세션을 교체할 수 없으므로 커밋(sha)은 따지지 않는다.
+    active_runs = active_sync_runs(runs)
+    result["activeRuns"] = len(active_runs)
 
     if result["stale"] and not args.dispatch_on_stale:
         result["status"] = "stale-detected"
@@ -273,8 +282,7 @@ def main():
     if (
         args.dispatch_on_stale
         and result["stale"]
-        and latest_status in ("queued", "in_progress", "waiting", "requested")
-        and active_run_is_current_sha
+        and active_runs
     ):
         result["status"] = "stale-sync-already-running"
         result["message"] = "ERP data is stale, but an amarans-sync run is already active."

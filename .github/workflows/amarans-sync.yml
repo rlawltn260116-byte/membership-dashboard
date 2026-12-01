@@ -6,6 +6,7 @@ on:
     paths:
       - 'scripts/amarans_api_v10.py'
       - 'scripts/erp_sync_loop.py'
+      - 'scripts/erp_sync_chain.py'
       - '.github/workflows/amarans-sync.yml'
   workflow_dispatch:
     inputs:
@@ -34,10 +35,13 @@ on:
 
 concurrency:
   group: amarans-erp-sync
-  cancel-in-progress: true
+  # 세션끼리는 취소하지 않는다. 미리 예약된 다음 세션은 대기(pending)했다가 현재 세션이
+  # 끝나면 바로 시작한다. 수집 코드 push만 돌던 세션을 새 코드로 교체한다.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   sync:
@@ -48,6 +52,16 @@ jobs:
     steps:
       - name: 저장소 가져오기
         uses: actions/checkout@v5
+
+      # 자체 연결: 수집 전에 다음 loop 세션을 예약한다. cron은 비상용으로만 남긴다.
+      # 이미 대기 중인 실행(full/recent60 포함)이 있으면 대체하지 않도록 예약을 건너뛴다.
+      # 비상 정지: 저장소 변수 ERP_SYNC_CHAIN=off
+      - name: 다음 수집 세션 예약
+        continue-on-error: true
+        run: python3 scripts/erp_sync_chain.py --stage start
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ERP_SYNC_CHAIN: ${{ vars.ERP_SYNC_CHAIN }}
 
       - name: Python 설정
         uses: actions/setup-python@v6
@@ -68,28 +82,9 @@ jobs:
             echo "event=${{ github.event_name }} schedule=${{ github.event.schedule }}"
             echo "utc_now=$(date -u '+%Y-%m-%d %H:%M:%S')"
             echo "kst_now=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S')"
-            if [ "${{ github.event_name }}" = "schedule" ]; then
-              case "${{ github.event.schedule }}" in
-                "0 23 * * 5,6")
-                  python scripts/erp_sync_loop.py --interval-minutes 120 --duration-minutes 250 --recent 60 --include-weekend
-                  ;;
-                "0 3 * * 6,0")
-                  python scripts/erp_sync_loop.py --interval-minutes 120 --duration-minutes 250 --recent 60 --include-weekend
-                  ;;
-                "0 7 * * 6,0")
-                  python scripts/erp_sync_loop.py --interval-minutes 120 --duration-minutes 250 --recent 60 --include-weekend
-                  ;;
-                "0 11 * * 6,0")
-                  python scripts/erp_sync_loop.py --interval-minutes 120 --duration-minutes 250 --recent 60 --include-weekend
-                  ;;
-                "0 23 * * 0-4"|"0 3 * * 1-5"|"0 7 * * 1-5"|"0 11 * * 1-5")
-                  python scripts/erp_sync_loop.py --interval-minutes 5 --duration-minutes 230 --recent 60
-                  ;;
-                *)
-                  python scripts/erp_sync_loop.py --interval-minutes 5 --duration-minutes 230 --recent 60
-                  ;;
-              esac
-            elif [ "${{ inputs.mode }}" = "loop" ] || [ "${{ github.event_name }}" = "push" ]; then
+            # 대기열 때문에 cron 실행도 늦게 시작할 수 있으므로, 실제 시작 시각의 KST 요일로
+            # 평일(5분/230분)·주말(2시간/250분) 설정을 고른다.
+            if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.mode }}" = "loop" ] || [ "${{ github.event_name }}" = "push" ]; then
               kst_dow="$(TZ=Asia/Seoul date '+%u')"
               if [ "$kst_dow" -ge 6 ]; then
                 python scripts/erp_sync_loop.py --interval-minutes 120 --duration-minutes 250 --recent 60 --include-weekend
@@ -146,3 +141,13 @@ jobs:
           AMARANS_USERNAME: ${{ secrets.AMARANS_USERNAME }}
           AMARANS_PASSWORD: ${{ secrets.AMARANS_PASSWORD }}
           AMARANS_FIREBASE_AUTH_TOKEN: ${{ secrets.AMARANS_FIREBASE_AUTH_TOKEN }}
+
+      # 시작 때 예약이 실패했거나 대기 세션이 사라졌으면 끝나기 전에 다시 예약한다.
+      # 수동 취소나 push 교체(cancelled)일 때는 다시 예약하지 않는다.
+      - name: 다음 수집 세션 재확인
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: python3 scripts/erp_sync_chain.py --stage end
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ERP_SYNC_CHAIN: ${{ vars.ERP_SYNC_CHAIN }}

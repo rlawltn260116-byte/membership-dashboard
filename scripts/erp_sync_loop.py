@@ -77,8 +77,13 @@ def mark_sync_request_handled(payload, started_at):
 def wait_for_next_sync(interval, deadline, last_started_at, include_weekend=False,
                        last_handled_requested_at=None):
     next_tick = min(time.monotonic() + interval, deadline)
+    # 자체 연결 세션은 아무 시각에나 시작한다. 활동 시간대 밖에서 기다리다 시간대가
+    # 열리면(예: 08:00) 남은 간격을 기다리지 않고 바로 수집한다.
+    started_active = in_active_window(now_kst(), include_weekend=include_weekend)
     while time.monotonic() < next_tick:
         if in_active_window(now_kst(), include_weekend=include_weekend):
+            if not started_active:
+                return None
             payload = read_sync_request()
             if is_new_sync_request(payload, last_started_at, last_handled_requested_at):
                 return payload

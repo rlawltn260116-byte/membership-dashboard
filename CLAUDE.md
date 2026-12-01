@@ -39,6 +39,8 @@ scripts/amarans_api_v10.py  # 아마란스 ERP 스크래퍼 (Playwright, GitHub 
 - **Firebase 단일 쓰기 16MB 제한** 때문에 order/ship 노드를 각각 PUT, 메타는 PATCH로 분리 업로드한다 (`_firebase_write`). 합치지 말 것.
 - 스크래퍼는 route 인터셉트로 응답을 캡처하고 **페이지에는 빈 JSON만 fulfill** (80MB+ 응답을 그리드에 렌더링하면 브라우저 OOM 크래시 — 되돌리지 말 것).
 - 수동 동기화: GitHub Actions → "아마란스 ERP 동기화" → Run workflow (mode: `full`=올해 전체 / `recent60`=최근 60일).
+- **자체 연결**: 모든 수집 실행은 시작하자마자 다음 `loop` 세션을 예약한다(`scripts/erp_sync_chain.py`, concurrency `cancel-in-progress`는 push 때만 true). cron은 비상용. 이미 대기 중인 실행(full 등)이 있으면 예약을 건너뛰어 대체하지 않는다.
+- **비상 정지**: Settings → Secrets and variables → Actions → Variables에 `ERP_SYNC_CHAIN`=`off` 를 만들면 다음 세션 예약을 멈춘다(지우거나 `on`으로 재개). 수집을 완전히 멈추려면 두 워크플로("아마란스 ERP 동기화", "ERP 동기화 감시/복구")를 Disable하고 대기/실행 중 실행을 취소한다.
 - ERP "조회 버튼" 오류는 간헐적 — 스크립트 내 3회 재시도 있음. 실패 시 워크플로 재실행하면 대부분 해결.
 
 ## 채널 분류 (사업소/유통사) — 중요 도메인 규칙

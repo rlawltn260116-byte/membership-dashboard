@@ -93,6 +93,15 @@ class SyncRequestTests(unittest.TestCase):
             read.assert_not_called()
         self.assertEqual(self.elapsed, 45)
 
+    def test_wait_ends_when_active_window_opens(self):
+        # 자체 연결 세션이 새벽에 시작해도 08:00에 남은 간격(주말 2시간)을 기다리지 않는다.
+        self.started = self.started.replace(hour=7, minute=59, second=50)
+        a, b, c = self.clock_patches()
+        with a, b, c, patch.object(loop, "read_sync_request") as read:
+            self.assertIsNone(loop.wait_for_next_sync(7200, 9000, self.started))
+            read.assert_not_called()
+        self.assertEqual(self.elapsed, 15)
+
     def test_main_collects_immediately_on_request_and_acknowledges(self):
         runs = []
 
